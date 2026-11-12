@@ -227,6 +227,16 @@ inline auto declare_graphics_clear(fg::FrameGraphBuilder& graph, PassId id,
 struct GraphicsDrawRange {
     rstd::uint32_t count {}, first {};
 };
+// One more draw of a batched pass: the pass's pipeline is bound once and each sub-draw binds its
+// own descriptors and vertex data (its viewports, scissors and attachments are the pass's).
+struct GraphicsSubDraw {
+    Vec<resource_registry::PreparedDescriptorBinding> descriptors;
+    Vec<BufferAllocation>                             vertices, buffers;
+    Option<BufferAllocation>                          indices;
+    Vec<GraphicsDrawRange>                            draws;
+    rstd::uint32_t                                    instances { 1 };
+    bool                                              visible { true };
+};
 struct GraphicsFrameData {
     Vec<resource_registry::PreparedDescriptorBinding> descriptors;
     Vec<BufferAllocation>                             vertices, buffers;
@@ -238,6 +248,8 @@ struct GraphicsFrameData {
     Vec<GraphicsDrawRange>                            draws;
     rstd::uint32_t                                    instances { 1 };
     bool                                              visible { true };
+    // the draws batched into this pass after its own (same pipeline, viewports and scissors)
+    Vec<GraphicsSubDraw> more;
 };
 struct PreparedGraphicsLayouts {
     PipelineLayoutPlan        plan;
@@ -274,7 +286,9 @@ struct GraphicsDrawCommands {
     Arc<resource_registry::PipelineResourceEntry> pipeline;
     Arc<GraphicsFrameData>                        frame;
     auto Record(GraphRecordContext& context) const -> Result<empty, GraphExecutionError> {
-        if (! frame->visible) return Ok(empty {});
+        bool any = frame->visible;
+        for (const auto& sub : frame->more) any = any || sub.visible;
+        if (! any) return Ok(empty {});
         auto recording = native_recording(context.submission, session);
         if (recording.is_err())
             return Err(GraphExecutionError {
@@ -287,11 +301,13 @@ struct GraphicsDrawCommands {
         state.UsePipeline(pipeline->layout->handle,
                           pipeline->layout->descriptor_layouts.as_slice(),
                           pipeline->layout->push_constant_identity);
-        for (const auto& descriptor : frame->descriptors)
-            descriptor.Record(command, pipeline->pipeline.layout, state);
+        if (frame->visible)
+            for (const auto& descriptor : frame->descriptors)
+                descriptor.Record(command, pipeline->pipeline.layout, state);
         command.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, *pipeline->pipeline.handle);
         command.SetViewport(0, frame->viewports.as_slice());
         command.SetScissor(0, frame->scissors.as_slice());
+        if (frame->visible) {
         for (usize i {}; i < frame->vertices.len(); ++i) {
             auto buffer = frame->vertices[i].buffer();
             auto offset = frame->vertices[i].offset();
@@ -305,6 +321,25 @@ struct GraphicsDrawCommands {
                 command.DrawIndexed(draw.count, frame->instances, draw.first, 0, 0);
             else
                 command.Draw(draw.count, frame->instances, draw.first, 0);
+        }
+        for (const auto& sub : frame->more) {
+            if (! sub.visible) continue;
+            for (const auto& descriptor : sub.descriptors)
+                descriptor.Record(command, pipeline->pipeline.layout, state);
+            for (usize i {}; i < sub.vertices.len(); ++i) {
+                auto buffer = sub.vertices[i].buffer();
+                auto offset = sub.vertices[i].offset();
+                command.BindVertexBuffers(i.to_primitive(), 1, &buffer, &offset);
+            }
+            if (sub.indices)
+                command.BindIndexBuffer(
+                    sub.indices->buffer(), sub.indices->offset(), VK_INDEX_TYPE_UINT32);
+            for (auto draw : sub.draws)
+                if (sub.indices)
+                    command.DrawIndexed(draw.count, sub.instances, draw.first, 0, 0);
+                else
+                    command.Draw(draw.count, sub.instances, draw.first, 0);
+        }
         return Ok(empty {});
     }
 };
@@ -388,6 +423,16 @@ auto GraphicsDrawPass::Instantiate(const GraphPrepareContext& context,
         if (! valid(allocation)) return Err(GraphExecutionError { GraphExecutionStage::Binding });
     if (frame->indices && ! valid(*frame->indices))
         return Err(GraphExecutionError { GraphExecutionStage::Binding });
+    for (const auto& sub : frame->more) {
+        for (const auto& allocation : sub.vertices)
+            if (! valid(allocation))
+                return Err(GraphExecutionError { GraphExecutionStage::Binding });
+        for (const auto& allocation : sub.buffers)
+            if (! valid(allocation))
+                return Err(GraphExecutionError { GraphExecutionStage::Binding });
+        if (sub.indices && ! valid(*sub.indices))
+            return Err(GraphExecutionError { GraphExecutionStage::Binding });
+    }
     return Ok(Arc<dyn<VulkanPass>>::make(
         GraphicsDrawCommands { session, pipeline.clone(), rstd::move(frame) }));
 }
