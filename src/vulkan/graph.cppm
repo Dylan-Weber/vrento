@@ -1,6 +1,7 @@
 module;
 #include <stdint.h>
 #include <stdlib.h>
+#include <time.h>
 
 export module vrento:vulkan.graph;
 export import :vulkan.pass.execution;
@@ -55,6 +56,14 @@ struct GraphBindingEntry {
     Option<GraphIndex>                 version;
     auto clone() const -> GraphBindingEntry { return { id, binding.clone(), version.clone() }; }
 };
+// where GraphBindings::prepare spends its time (microseconds over frames): the binding information, the
+// signature, comparing it, freezing the bindings
+inline unsigned long long g_prep_us[4] {};
+inline unsigned long long prep_now_us() {
+    timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (unsigned long long)t.tv_sec * 1000000ull + (unsigned long long)t.tv_nsec / 1000ull;
+}
 class GraphBindings {
     GraphSerial                         scope_;
     Vec<GraphBindingEntry>              entries_;
@@ -407,7 +416,10 @@ public:
         -> Result<GraphBindings, GraphExecutionError> {
         if (scope_ != graph.scope())
             return Err(GraphExecutionError { GraphExecutionStage::Binding });
+        const auto pt0 = prep_now_us();
         auto infos = information();
+        g_prep_us[0] += prep_now_us() - pt0;
+        const auto pt1 = prep_now_us();
         {
             // Validation depends only on the graph (fixed), the session and the words below: the
             // same words as the last frame that passed need no second pass over every binding.
@@ -423,41 +435,50 @@ public:
             // read-only import by that shape, sorted, after the per-binding words.
             const auto&           layout             = graph.binding_layout();
             const auto&           declared_resources = graph.resources();
-            Vec<bool>             shared;
+            auto& shared = cache->shared;
+            shared.clear();
             shared.resize(entries_.len(), false);
             if (layout.has_allocations())
                 for (usize i {}; i < entries_.len(); ++i) {
                     auto declared = layout.resource(entries_[i].id);
                     shared[i]     = declared && declared_resources[*declared].read_only_import;
                 }
-            FastMap<graph_texture::Identity, usize> populations[2];
+            auto key_of = [](const graph_texture::Identity& identity) {
+                return BindingIdentityKey { rstd::uint64_t(identity.device), rstd::uint64_t(identity.epoch),
+                                            rstd::uint64_t(identity.resource) };
+            };
+            auto& populations = cache->populations;
+            for (auto& population : populations) population.clear();
             for (usize i {}; i < entries_.len(); ++i) {
                 const auto& info = infos[i];
                 if (info.kind != GraphResourceKind::Texture && info.kind != GraphResourceKind::Buffer)
                     continue;
                 auto& population = populations[info.kind == GraphResourceKind::Buffer ? 1 : 0];
-                if (auto count = population.get_mut(info.identity))
+                if (auto count = population.get_mut(key_of(info.identity)))
                     ++**count;
                 else
-                    population.insert(info.identity, usize(1));
+                    population.insert(key_of(info.identity), usize(1));
             }
-            FastMap<graph_texture::Identity, Vec<usize>> groups[2];
+            auto& groups = cache->groups;
+            for (auto& group : groups) group.clear();
             for (usize i {}; i < entries_.len(); ++i) {
                 const auto& info = infos[i];
                 if (info.kind != GraphResourceKind::Texture && info.kind != GraphResourceKind::Buffer)
                     continue;
                 const int side = info.kind == GraphResourceKind::Buffer ? 1 : 0;
-                if (**populations[side].get(info.identity) < usize(2)) continue;
-                if (auto existing = groups[side].get_mut(info.identity))
+                if (**populations[side].get(key_of(info.identity)) < usize(2)) continue;
+                if (auto existing = groups[side].get_mut(key_of(info.identity)))
                     (*existing)->push(usize(i));
                 else {
                     Vec<usize> first;
                     first.push(usize(i));
-                    groups[side].insert(info.identity, rstd::move(first));
+                    groups[side].insert(key_of(info.identity), rstd::move(first));
                 }
             }
-            Vec<rstd::uint64_t>                  shapes;
-            FastMap<rstd::uint64_t, rstd::uint64_t> local_resources, local_slots;
+            auto& shapes = cache->shapes;
+            shapes.clear();
+            auto& local_resources = cache->local_resources;
+            auto& local_slots     = cache->local_slots;
             for (int side = 0; side < 2; ++side)
                 for (const auto& [identity, members] : groups[side].iter()) {
                     bool restricted = false;
@@ -539,6 +560,8 @@ public:
                 cache->scratch.push(compared ? rstd::uint64_t(info.content_revision) : 0);
             }
             for (const auto& shape : shapes) cache->scratch.push(rstd::uint64_t(shape));
+            g_prep_us[1] += prep_now_us() - pt1;
+            const auto pt2 = prep_now_us();
             // The device epoch leads the signature.
             bool same = session.valid() && ! session.lost();
             bool hit {};
@@ -556,6 +579,7 @@ public:
                     }
                 }
             }
+            g_prep_us[2] += prep_now_us() - pt2;
             if (hit)
                 ++cache->hits;
             else {
@@ -587,12 +611,15 @@ public:
                 }
             }
         }
-        return freeze_info(graph.passes(),
-                           graph.resources(),
-                           &graph.binding_layout(),
-                           session,
-                           work,
-                           infos.as_slice());
+        const auto pt3 = prep_now_us();
+        auto       frozen = freeze_info(graph.passes(),
+                                  graph.resources(),
+                                  &graph.binding_layout(),
+                                  session,
+                                  work,
+                                  infos.as_slice());
+        g_prep_us[3] += prep_now_us() - pt3;
+        return frozen;
     }
 };
 inline auto graph_stages(PassStages stages) -> graph_texture::Stages {

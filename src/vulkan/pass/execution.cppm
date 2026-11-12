@@ -19,6 +19,11 @@ struct BindingCheckStats {
 // The bindings of a frame as plain words (id, generation, version, kind, device, epoch, aliasing
 // ordinal, bytes, mips|layers, aspects, revision per binding), kept for the last frames that passed
 // validation: a frame whose words are equal to one of them needs no validation again.
+// A physical resource by the three words of its identity (the cache below groups bindings by it)
+struct BindingIdentityKey {
+    rstd::uint64_t device {}, epoch {}, resource {};
+    friend bool operator==(const BindingIdentityKey&, const BindingIdentityKey&) = default;
+};
 struct BindingCheckCache {
     // The signatures of the last few frames that passed (a scene cycling between a few binding
     // patterns, such as animated textures, reuses all of them), the one being built, and where the
@@ -26,6 +31,12 @@ struct BindingCheckCache {
     static constexpr rstd::size_t accepted_max = 6;
     Vec<Vec<rstd::uint64_t>> accepted;
     Vec<rstd::uint64_t>      scratch;
+    // working storage of building one, kept between frames so a frame allocates nothing for it
+    Vec<bool>                                          shared;
+    FastMap<BindingIdentityKey, usize>                 populations[2];
+    FastMap<BindingIdentityKey, Vec<usize>>            groups[2];
+    Vec<rstd::uint64_t>                                shapes;
+    FastMap<rstd::uint64_t, rstd::uint64_t>            local_resources, local_slots;
     usize                    next {};
     rstd::uint64_t           hits {}, misses {};
     rstd::int64_t            last_difference { -1 };
@@ -507,3 +518,17 @@ public:
     }
 };
 } // namespace vrento::vulkan
+export namespace rstd
+{
+template<>
+struct Impl<hash::Hash, vrento::vulkan::BindingIdentityKey>
+    : ImplBase<vrento::vulkan::BindingIdentityKey> {
+    template<typename H>
+        requires Impled<H, hash::Hasher>
+    void hash(H& state) const noexcept {
+        hash::hash_into(u64(this->self().device), state);
+        hash::hash_into(u64(this->self().epoch), state);
+        hash::hash_into(u64(this->self().resource), state);
+    }
+};
+} // namespace rstd
