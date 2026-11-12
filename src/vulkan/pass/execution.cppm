@@ -491,6 +491,14 @@ public:
     auto dependencies() const -> slice<GraphDependency> {
         return data_->declarations.dependencies.as_slice();
     }
+    // The plan itself, and the limit checks of compile() without a copy of it (it is read, never changed)
+    auto plan() const -> const GraphExecutionPlan& { return data_->graph.inspect(); }
+    auto check_limits(GraphLimits limits = {}) const -> Result<empty, GraphError> {
+        return data_->graph.check_limits({ .resources    = limits.resources,
+                                           .passes       = limits.passes,
+                                           .uses         = limits.uses,
+                                           .dependencies = limits.dependencies });
+    }
     auto compile(GraphLimits limits = {}) const -> Result<GraphExecutionPlan, GraphError> {
         return data_->graph.compile({ .resources    = limits.resources,
                                       .passes       = limits.passes,
