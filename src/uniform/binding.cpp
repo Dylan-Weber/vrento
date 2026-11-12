@@ -1,3 +1,5 @@
+module;
+#include <rstd/macro.hpp>
 module vrento;
 import rstd;
 import :resource;
@@ -230,6 +232,21 @@ auto UniformBinding::Update(ref<dyn<UniformUpdateContext>>              context,
                       __builtin_memcmp(data.as_slice().as_raw_ptr(),
                                        m_uploaded.as_slice().as_raw_ptr(),
                                        data.len().to_primitive()) == 0);
+    if (! identical && m_has_uploaded && m_uploaded.len() == data.len()) {
+        static Atomic<u64> printed { u64() };
+        if (printed.fetch_add(u64(1), order).to_primitive() < 60) {
+            const auto* a = reinterpret_cast<const unsigned char*>(data.as_slice().as_raw_ptr());
+            const auto* b = reinterpret_cast<const unsigned char*>(m_uploaded.as_slice().as_raw_ptr());
+            const auto  n = size_t(data.len().to_primitive());
+            auto        offsets = String::make();
+            int         words {};
+            for (size_t i = 0; i + 4 <= n; i += 4)
+                if (__builtin_memcmp(a + i, b + i, 4) != 0) {
+                    if (words++ < 12) offsets.push_str(rstd::format("{} ", i).as_str());
+                }
+            rstd_error("uniform block {} bytes: {} words differ at byte offsets {}", n, words, offsets);
+        }
+    }
     if (! identical) {
         auto updated = buffers->UpdateBuffer(m_buffer, data.as_slice());
         if (updated.is_err()) {
