@@ -233,6 +233,8 @@ struct GraphicsSubDraw {
     Vec<resource_registry::PreparedDescriptorBinding> descriptors;
     Vec<BufferAllocation>                             vertices, buffers;
     Option<BufferAllocation>                          indices;
+    Vec<texture::TextureViewRef>                      textures;
+    Vec<texture::SamplerRef>                          samplers;
     Vec<GraphicsDrawRange>                            draws;
     rstd::uint32_t                                    instances { 1 };
     bool                                              visible { true };
