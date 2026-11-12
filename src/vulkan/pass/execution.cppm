@@ -312,9 +312,9 @@ validate_pass_execution(const PassExecutionInfo& pass, slice<GraphBindingRequire
     return Ok(empty {});
 }
 class GraphBindingLayout {
-    HashMap<ResourceId, usize>              resources_;
-    HashMap<fg::ResourceVersion, fg::Index> versions_;
-    HashMap<ResourceId, fg::Index>          slots_;
+    FastMap<ResourceId, usize>              resources_;
+    FastMap<fg::ResourceVersion, fg::Index> versions_;
+    FastMap<ResourceId, fg::Index>          slots_;
     bool                                    allocations_ {};
 
 public:
