@@ -9,7 +9,19 @@ enum class BlendMode
     Translucent,
     Additive,
     AlphaToCoverage,
-    Normal
+    Normal,
+    // The blending modes Wallpaper Engine 2.9 added. They are appended so the values above keep
+    // their numbers; a renderer maps each to its own blend state.
+    Screen,
+    Multiply,
+    Subtractive,
+    Exclusion,
+    Lighten,
+    Darken,
+    Modulate2x,
+    NegativeTint,
+    InverseMultiply,
+    ModulatedAdditive
 };
 enum class CullMode
 {
