@@ -55,6 +55,33 @@ TEST(PipelineCache, CompatibilityKey) {
     original.raster.cullMode                  = VK_CULL_MODE_FRONT_BIT;
     rstd_assert(! SamePipelineCacheKey(key, MakePipelineCacheKey(original)));
 }
+// A module is part of the pipeline key by its digest: every word (the 8-byte blocks and the tail alike) and the length
+// must matter, and equal modules must give equal keys.
+TEST(PipelineCache, KeyDistinguishesEveryShaderWord) {
+    const unsigned base[9] = { 0x07230203u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u };
+    auto           with    = [&](const unsigned (&words)[9]) {
+        auto value = request({ u64(1), u64(1) });
+        value.shader_stages.clear();
+        value.shader_stages.push(stage(words, vrento::ShaderType::VERTEX));
+        return MakePipelineCacheKey(value);
+    };
+    const auto key = with(base);
+    EXPECT_TRUE(SamePipelineCacheKey(key, with(base)));
+    for (int word = 0; word < 9; ++word) {
+        unsigned changed[9];
+        for (int i = 0; i < 9; ++i) changed[i] = base[i];
+        changed[word] ^= 0x100u;
+        auto other = with(changed);
+        EXPECT_FALSE(SamePipelineCacheKey(key, other)) << "word " << word;
+        other.value = key.value;
+        EXPECT_FALSE(SamePipelineCacheKey(key, other)) << "word " << word << " (same hash)";
+    }
+    const unsigned shorter[8] = { 0x07230203u, 1u, 2u, 3u, 4u, 5u, 6u, 7u };
+    auto           value      = request({ u64(1), u64(1) });
+    value.shader_stages.clear();
+    value.shader_stages.push(stage(shorter, vrento::ShaderType::VERTEX));
+    EXPECT_FALSE(SamePipelineCacheKey(key, MakePipelineCacheKey(value)));
+}
 TEST(PipelineCache, FailureIsTakenOnceAndDiagnosticRemains) {
     PipelineBuild build({},
                         Arc<vvk::RenderPass>::make(),

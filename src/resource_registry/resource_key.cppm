@@ -381,6 +381,39 @@ inline void WriteCacheKey(PipelineKeyWriter& writer, const RenderPassCacheKey& k
     writer.writeBytes(key.bytes.as_slice());
 }
 
+// A SPIR-V module in a pipeline key is its 128-bit digest, not its words: a scene's modules are tens of KB each, and
+// writing them a byte at a time into every key (then hashing and comparing the keys) was the largest cost of a
+// render graph rebuild. Two independent 64-bit lanes make an accidental collision between different modules
+// negligible.
+inline void WriteSpirvDigest(PipelineKeyWriter& writer, slice<rstd::uint32_t> spirv) {
+    const auto*    p = reinterpret_cast<const unsigned char*>(spirv.as_ptr().as_raw_ptr());
+    rstd::size_t   n = spirv.len().to_primitive() * sizeof(rstd::uint32_t);
+    rstd::uint64_t a = 0x9e3779b97f4a7c15ULL ^ n, b = 0xc2b2ae3d27d4eb4fULL + n;
+    while (n >= 8) {
+        rstd::uint64_t w;
+        __builtin_memcpy(&w, p, 8);
+        a = (a ^ w) * 0xff51afd7ed558ccdULL;
+        a ^= a >> 32;
+        b = (b + w) * 0xc4ceb9fe1a85ec53ULL;
+        b ^= b >> 29;
+        b = (b << 31) | (b >> 33);
+        p += 8;
+        n -= 8;
+    }
+    for (; n; --n, ++p) {
+        a = (a ^ *p) * 0xff51afd7ed558ccdULL;
+        b = (b + *p) * 0xc4ceb9fe1a85ec53ULL;
+    }
+    a ^= a >> 33;
+    a *= 0xff51afd7ed558ccdULL;
+    a ^= a >> 33;
+    b ^= b >> 33;
+    b *= 0xc4ceb9fe1a85ec53ULL;
+    b ^= b >> 33;
+    writer.writeU64(a);
+    writer.writeU64(b);
+}
+
 inline void WritePipelineShaderStages(PipelineKeyWriter& writer, slice<ShaderSpv> stages) {
     struct StageRecord {
         vrento::ShaderType    stage;
@@ -409,7 +442,7 @@ inline void WritePipelineShaderStages(PipelineKeyWriter& writer, slice<ShaderSpv
         WritePipelineScalar(writer, record.stage);
         writer.writeString(record.entry_point);
         writer.writeArraySize(record.spirv.len().to_primitive());
-        for (auto word : record.spirv) writer.writeU32(word);
+        WriteSpirvDigest(writer, record.spirv);
     }
 }
 

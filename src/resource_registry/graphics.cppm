@@ -328,7 +328,7 @@ public:
     void Reset() { m_seen.clear(); }
 
 private:
-    HashMap<PipelineCacheKey, u64, rstd::hash::RandomState, PipelineCacheKeyEqual> m_seen;
+    HashMap<PipelineCacheKey, u64, FastBuildHasher, PipelineCacheKeyEqual> m_seen;
 };
 
 class FramebufferCacheDiagnostics {
@@ -1172,8 +1172,8 @@ private:
 
     using HandleMap = HashMap<resource::PipelineHandle, Weak<PipelineResourceEntry>>;
 
-    HashMap<PipelineCacheKey, Entry, rstd::hash::RandomState, PipelineCacheKeyEqual> m_entries;
-    HashMap<PipelineCacheKey, Arc<PipelineBuild>, rstd::hash::RandomState, PipelineCacheKeyEqual>
+    HashMap<PipelineCacheKey, Entry, FastBuildHasher, PipelineCacheKeyEqual> m_entries;
+    HashMap<PipelineCacheKey, Arc<PipelineBuild>, FastBuildHasher, PipelineCacheKeyEqual>
                                                     m_pending;
     u64                                             m_generation { 1 };
     u64                                             m_next_index { 0 };
@@ -1185,7 +1185,7 @@ private:
     u64                                             m_collection {};
     HashMap<resource::PipelineRecipeHandle, Recipe> m_recipes;
     u64                                             m_next_recipe {};
-    HashMap<PipelineCacheKey, u64, rstd::hash::RandomState, PipelineCacheKeyEqual> m_states;
+    HashMap<PipelineCacheKey, u64, FastBuildHasher, PipelineCacheKeyEqual> m_states;
     u64                                                                            m_next_state {};
 };
 

@@ -1,6 +1,7 @@
 export module vrento:frame_graph.graph;
 export import :frame_graph.types;
 import rstd;
+import :resource.fast_hash;
 
 using rstd::collections::HashMap;
 using rstd::collections::HashSet;
@@ -294,7 +295,7 @@ auto FrameGraph::analyze(const FrameGraphData& data, Limits limits)
         data.passes.len().to_primitive() > limits.passes ||
         data.dependencies.len().to_primitive() > limits.dependencies)
         return Err(Error { ErrorKind::Limit });
-    HashMap<u64, Index> resources, passes, versions;
+    FastMap<u64, Index> resources, passes, versions;
     auto                resource_index = [&](ResourceId id) -> Index {
         auto found = resources.get(u64(id.value));
         return found && data.resources[usize(**found)].id == id ? Index(**found) : invalid_index;
@@ -358,7 +359,7 @@ auto FrameGraph::analyze(const FrameGraphData& data, Limits limits)
         writes.push(Vec<ResourceRange> {});
         version_uses.push(Vec<Index> {});
     }
-    HashSet<u64> use_ids;
+    FastSet<u64> use_ids;
     for (const auto& p : data.passes)
         for (const auto& use : p.uses) {
             auto r = resource_index(use.version.resource), v = version_index(use.version);
@@ -416,7 +417,7 @@ auto FrameGraph::analyze(const FrameGraphData& data, Limits limits)
         plan.successors.push(Vec<Index> {});
         predecessors.push(Vec<Index> {});
     }
-    HashMap<u64, Index> edges;
+    FastMap<u64, Index> edges;
     auto                edge = [&](Index before, Index after, DependencySource source) -> bool {
         auto key      = u64((Serial(before) << 32) | after);
         auto existing = edges.get(key);
@@ -487,7 +488,7 @@ auto FrameGraph::analyze(const FrameGraphData& data, Limits limits)
         Index         pass;
         ResourceRange range;
     };
-    HashMap<u64, Vec<StorageAccess>> frontiers;
+    FastMap<u64, Vec<StorageAccess>> frontiers;
     Vec<Index>                       ordered_versions;
     for (Index v {}; v < data.versions.len().to_primitive(); ++v) ordered_versions.push(Index(v));
     rstd::slice_::sort_unstable_by(ordered_versions.as_mut_slice().as_mut_ref(),
@@ -557,7 +558,7 @@ auto FrameGraph::analyze(const FrameGraphData& data, Limits limits)
             if (--incoming[usize(next)] == 0) ready.push(Index(next));
     }
     if (plan.order.len() != data.passes.len()) return Err(Error { ErrorKind::Cycle });
-    HashMap<u32, Index> last_queue;
+    FastMap<u32, Index> last_queue;
     for (usize position {}; position < plan.order.len(); ++position) {
         auto p              = plan.order[position];
         positions[usize(p)] = Index(position.to_primitive());
