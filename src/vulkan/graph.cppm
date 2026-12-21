@@ -947,12 +947,14 @@ inline auto record_pass_access(const PassExecutionInfo& pass, const GraphBinding
     return Ok(empty {});
 }
 // GPU time per pass, for performance work. Off unless OWE_GPU_TIMING is set: then every pass recorded whole (render pass
-// entered and left in one call) is bracketed by two timestamps in a query pool, and pass_timing_take() reads the pairs
+// entered and left in one call, or one render pass shared by several passes) is bracketed by two timestamps in a query pool, and pass_timing_take() reads the pairs
 // back once the frame has completed (frames are not overlapped). Needs a graphics queue with timestamp support and
 // synchronization2 (vkCmdWriteTimestamp2).
 struct PassTime {
     uint64_t pass {};
     double   ms {};
+    uint32_t width {}, height {};  // the render area (0 for a pass outside a render pass)
+    uint32_t passes { 1 };         // graph passes in the timed render pass
 };
 struct PassTimingState {
     static constexpr uint32_t kMaxPasses = 4096;
@@ -961,7 +963,11 @@ struct PassTimingState {
     PFN_vkGetQueryPoolResults get_results {};
     uint32_t                  used {};
     uint64_t                  ids[kMaxPasses] {};
+    uint32_t                  width[kMaxPasses] {}, height[kMaxPasses] {}, passes[kMaxPasses] {};
     bool                      failed {};
+    // a render pass shared by several graph passes (entered by one, left by a later one) is timed as one group, under
+    // the id of the pass that entered it
+    uint32_t                  open_group { ~0u };
 };
 inline PassTimingState g_pass_timing;
 inline bool            pass_timing_enabled() {
@@ -1007,6 +1013,7 @@ inline auto pass_timing_take(double timestamp_period_ns) -> Vec<PassTime> {
     static uint64_t results[PassTimingState::kMaxPasses * 2];
     const auto      count = t.used;
     t.used                = 0;
+    t.open_group          = ~0u;
     if (t.get_results(t.device,
                       t.pool,
                       0,
@@ -1018,7 +1025,8 @@ inline auto pass_timing_take(double timestamp_period_ns) -> Vec<PassTime> {
         return out;
     for (uint32_t i = 0; i < count; ++i)
         out.push(PassTime { t.ids[i],
-                            double(results[i * 2 + 1] - results[i * 2]) * timestamp_period_ns / 1e6 });
+                            double(results[i * 2 + 1] - results[i * 2]) * timestamp_period_ns / 1e6,
+                            t.width[i], t.height[i], t.passes[i] });
     return out;
 }
 inline auto record_prepared_pass(const DeviceSession& session, const PassExecutionInfo& pass,
@@ -1053,10 +1061,24 @@ inline auto record_prepared_pass(const DeviceSession& session, const PassExecuti
     }
     GraphRecordContext context { session, bindings, pass, work, scope.clone() };
     const auto&        dispatch = session.device().handle().Dispatch();
-    const uint32_t     timing =
-        enter && leave && pass_timing_enabled()
-                ? pass_timing_begin(session, recording.unwrap(), pass.id.value)
-                : ~0u;
+    uint32_t           timing = ~0u;
+    if (pass_timing_enabled()) {
+        if (enter) timing = pass_timing_begin(session, recording.unwrap(), pass.id.value);
+        if (timing != ~0u) {
+            const auto area = scope ? (*scope)->Info().area.extent : VkExtent2D {};
+            g_pass_timing.width[timing]  = area.width;
+            g_pass_timing.height[timing] = area.height;
+            g_pass_timing.passes[timing] = 1;
+        } else if (! enter && g_pass_timing.open_group != ~0u)
+            ++g_pass_timing.passes[g_pass_timing.open_group];
+        if (enter && ! leave) {
+            g_pass_timing.open_group = timing;
+            timing                   = ~0u;
+        } else if (! enter && leave) {
+            timing                   = g_pass_timing.open_group;
+            g_pass_timing.open_group = ~0u;
+        }
+    }
     if (scope && enter) {
         auto                  info = (*scope)->Info();
         VkRenderPassBeginInfo begin { VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
